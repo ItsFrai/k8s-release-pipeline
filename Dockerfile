@@ -1,4 +1,5 @@
 FROM python:3.12-slim
+LABEL org.opencontainers.image.source="https://github.com/ItsFrai/k8s-release-pipeline"
 
 # Create a non-root user for container security
 RUN useradd --create-home appuser

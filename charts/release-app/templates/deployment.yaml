@@ -23,9 +23,21 @@ spec:
               value: {{ .Values.app.env | quote }}
             - name: APP_VERSION
               value: {{ .Values.image.tag | quote }}
+          # Readiness: keep the pod out of the Service until it answers.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.app.port }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 3
+          # Liveness: restart the container if it stops answering.
           livenessProbe:
             httpGet:
               path: /healthz
               port: {{ .Values.app.port }}
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

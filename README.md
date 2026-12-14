@@ -1,144 +1,99 @@
-\# GitOps Kubernetes Release Pipeline
+# GitOps Kubernetes Release Pipeline
 
+A containerized release pipeline. GitHub Actions lints the Helm chart, builds the image and gates it on a Trivy CVE scan. On `main` it pushes a SHA-tagged image to GHCR and commits that tag back to Git. ArgoCD watches the repo and rolls the new version out to Kubernetes. CI never runs `kubectl` or `helm` against the cluster.
 
-
-End-to-end containerized release pipeline demonstrating automated CI validation, container vulnerability scanning, Helm packaging, and declarative GitOps reconciliation on Kubernetes.
-
-
-
-\## Architecture
-
-
+## How a release flows
 
 ```text
+Pull request to main
+  └─► GitHub Actions: helm lint + helm template ─► docker build ─► Trivy (fail on fixable CRITICAL)
 
-GitHub Push / PR (main)
-
-&#x20;  ├──► GitHub Actions (Layer 5 CI) ──► helm lint + helm template + docker build + Trivy CVE scan
-
-&#x20;  └──► ArgoCD Controller (Layer 4 GitOps) ──► renders charts/release-app ──► Kubernetes (default namespace)
-
+Merge to main
+  └─► GitHub Actions: same checks, then
+        ├─► docker push ghcr.io/itsfrai/release-app:<commit-sha>
+        └─► commit image.tag=<commit-sha> to charts/release-app/values.yaml
+                │
+                ▼
+      ArgoCD (polls Git) ─► sees the new values.yaml ─► helm-renders the chart
+                │
+                ▼
+      Kubernetes rolling update: new pods must pass the readiness probe
+      before they get traffic, then old pods are removed
 ```
 
+**How a new image tag gets into Git:** the last CI step runs `yq` to set `image.tag` in `values.yaml` to the commit SHA, then commits and pushes as `github-actions[bot]`. Git stays the single source of truth for what runs in the cluster. That commit doesn't start another CI run, because pushes made with `GITHUB_TOKEN` don't trigger workflows (it also carries `[skip ci]`). If Trivy fails, nothing is pushed or committed, so a vulnerable image never reaches the cluster.
 
+**Rollback:** `git revert` the `deploy:` commit. ArgoCD syncs the previous tag back.
 
-\## Tech Stack
+## Tech stack
 
+- **App:** Python (Flask + Gunicorn), non-root container, `/healthz` endpoint
+- **Packaging:** Docker, Helm chart in `charts/release-app` (Deployment with readiness and liveness probes and resource requests, plus a ClusterIP Service)
+- **GitOps:** ArgoCD `Application` with automated sync, `prune` and `selfHeal`
+- **CI and security:** GitHub Actions, Trivy (pinned to a release commit SHA), GHCR
+- **Local cluster:** `kind`
 
-
-\- \*\*Application:\*\* Python (Flask + Gunicorn) with `/healthz` readiness and liveness endpoint
-
-\- \*\*Containerization \& Packaging (Layer 4):\*\* Docker, Helm (`charts/release-app`)
-
-\- \*\*Orchestration \& GitOps (Layer 4):\*\* Kubernetes (`kind`), ArgoCD (automated sync, pruning, and self-healing)
-
-\- \*\*CI \& Security Gating (Layer 5):\*\* GitHub Actions, Aqua Trivy (`CRITICAL` CVE gate)
-
-
-
-\## Repository Structure
-
-
+## Repository structure
 
 ```text
-
-k8s-release-pipeline/
-
-├── .github/workflows/ci.yml   # CI pipeline: Helm lint/template, Docker build, Trivy scan
-
-├── argocd/application.yaml    # Declarative ArgoCD Application manifest
-
-├── charts/release-app/        # Parameterized Helm chart (Deployment, Service, values.yaml)
-
-├── app.py                     # Flask application with /healthz probe endpoint
-
-├── Dockerfile                 # Multi-worker Gunicorn container image definition
-
-├── requirements.txt           # Python dependencies
-
-├── .gitignore                 # Local environment exclusions
-
-└── README.md                  # Architecture and setup guide
-
+.github/workflows/ci.yml   # lint, build, Trivy gate, GHCR push, tag commit
+argocd/application.yaml    # ArgoCD Application pointing at charts/release-app
+charts/release-app/        # Helm chart: Deployment, Service, values.yaml
+app.py                     # Flask app with /healthz
+Dockerfile                 # Gunicorn image running as a non-root user
+requirements.txt           # pinned Python dependencies
 ```
 
+## Run it locally
 
+Prerequisites: Docker, `kind` and `kubectl`.
 
-\## Prerequisites
+1. **Create a cluster and install ArgoCD**
 
+   ```bash
+   kind create cluster
+   kubectl create namespace argocd
+   kubectl apply --server-side --force-conflicts -n argocd \
+     -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+   ```
 
+2. **Register the app with ArgoCD.** It pulls the image tag currently in `values.yaml` from GHCR.
 
-\- Docker Desktop (running)
+   ```bash
+   kubectl apply -f argocd/application.yaml
+   kubectl get pods -w
+   ```
 
-\- `kind`, `kubectl`, and `helm` installed locally
+3. **Open the ArgoCD UI** at https://127.0.0.1:8081 (user `admin`)
 
+   ```bash
+   # initial admin password (bash)
+   kubectl -n argocd get secret argocd-initial-admin-secret \
+     -o jsonpath="{.data.password}" | base64 -d; echo
 
+   kubectl port-forward svc/argocd-server -n argocd 8081:443
+   ```
 
-\## Quickstart
+4. **Hit the app**
 
+   ```bash
+   kubectl port-forward svc/release-app 8080:80
+   curl localhost:8080   # "version" shows the deployed commit SHA
+   ```
 
+## See GitOps work
 
-1\. \*\*Create a local `kind` cluster and load the application image:\*\*
+- **New release:** change `app.py` and merge to `main`. CI pushes a new image and commits its tag. ArgoCD rolls the pods, and `curl localhost:8080` shows the new SHA.
+- **Config change:** change `replicaCount` in `values.yaml` and merge. ArgoCD scales the Deployment.
+- **Drift:** run `kubectl scale deploy/release-app --replicas=1`. `selfHeal` puts it back to the Git value.
 
-&#x20;  ```bash
+## Setup notes
 
-&#x20;  kind create cluster
+- GHCR packages start out private. After the first CI run, set the `release-app` package to public (Package settings → Change visibility) so `kind` can pull it without credentials.
+- If `main` has branch protection, allow `github-actions[bot]` to push, or the tag commit step fails.
 
-&#x20;  docker build -t release-app:latest .
+## Not in scope (by design)
 
-&#x20;  kind load docker-image release-app:latest
-
-&#x20;  ```
-
-
-
-2\. \*\*Install ArgoCD in the `argocd` namespace:\*\*
-
-&#x20;  ```bash
-
-&#x20;  kubectl create namespace argocd
-
-&#x20;  kubectl apply --server-side --force-conflicts -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-
-&#x20;  ```
-
-
-
-3\. \*\*Register the declarative ArgoCD Application:\*\*
-
-&#x20;  ```bash
-
-&#x20;  kubectl apply -f argocd/application.yaml
-
-&#x20;  ```
-
-
-
-4\. \*\*Access the ArgoCD UI (`\[https://127.0.0.1:8081](https://127.0.0.1:8081)`):\*\*
-
-&#x20;  ```bash
-
-&#x20;  # Retrieve initial admin password (PowerShell)
-
-&#x20;  \[System.Text.Encoding]::UTF8.GetString(\[System.Convert]::FromBase64String((kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}")))
-
-
-
-&#x20;  # Open local tunnel to ArgoCD API server
-
-&#x20;  kubectl port-forward --address 127.0.0.1 svc/argocd-server -n argocd 8081:443
-
-&#x20;  ```
-
-
-
-\## Verifying GitOps Auto-Sync
-
-
-
-1\. Update `replicaCount` in `charts/release-app/values.yaml` and push to `main`.
-
-2\. GitHub Actions validates the Helm chart and scans the container image with Trivy.
-
-3\. ArgoCD detects the new commit, reconciles cluster state automatically, and scales the `Deployment` pods with zero manual `kubectl` or `helm` commands.
-
+- No staging or production split. A real setup would use one values file per environment, with promotion through a PR.
+- ArgoCD polls Git every few minutes by default. A webhook would make syncs immediate.
+- The tag update could also be done by ArgoCD Image Updater. Committing from CI keeps every deployed version as a reviewable Git commit.
