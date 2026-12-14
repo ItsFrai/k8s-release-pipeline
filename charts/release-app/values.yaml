@@ -1,10 +1,19 @@
 replicaCount: 3
 
 image:
-  repository: release-app
+  repository: ghcr.io/itsfrai/release-app
+  # Set by CI: every merge to main writes the new commit SHA here,
+  # and ArgoCD deploys it. Don't edit by hand.
   tag: "v1.0.0"
   pullPolicy: IfNotPresent
 
 app:
   env: "production"
   port: 8080
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
