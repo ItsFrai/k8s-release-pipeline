@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/itsfrai/release-app
+  IMAGE: ghcr.io/itsfrai/k8s-release-pipeline
 
 jobs:
   validate-scan-publish:

@@ -10,7 +10,7 @@ Pull request to main
 
 Merge to main
   └─► GitHub Actions: same checks, then
-        ├─► docker push ghcr.io/itsfrai/release-app:<commit-sha>
+        ├─► docker push ghcr.io/itsfrai/k8s-release-pipeline:<commit-sha>
         └─► commit image.tag=<commit-sha> to charts/release-app/values.yaml
                 │
                 ▼
@@ -89,7 +89,7 @@ Prerequisites: Docker, `kind` and `kubectl`.
 
 ## Setup notes
 
-- GHCR packages start out private. After the first CI run, set the `release-app` package to public (Package settings → Change visibility) so `kind` can pull it without credentials.
+- GHCR packages start out private. After the first CI run, set the `k8s-release-pipeline` package to public (Package settings → Change visibility) so `kind` can pull it without credentials.
 - If `main` has branch protection, allow `github-actions[bot]` to push, or the tag commit step fails.
 
 ## Not in scope (by design)

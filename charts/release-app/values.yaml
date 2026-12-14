@@ -1,7 +1,7 @@
 replicaCount: 3
 
 image:
-  repository: ghcr.io/itsfrai/release-app
+  repository: ghcr.io/itsfrai/k8s-release-pipeline
   # Set by CI: every merge to main writes the new commit SHA here,
   # and ArgoCD deploys it. Don't edit by hand.
   tag: "v1.0.0"
